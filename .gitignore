@@ -1,0 +1,8 @@
+node_modules/
+out/
+.local/
+*.vsix
+*.log
+resources/scripts/codex-strip-tools-runtime.env
+**/__pycache__/
+**/*.pyc

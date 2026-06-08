@@ -1,0 +1,273 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RUNTIME_ENV="${CODEX_STRIP_TOOLS_RUNTIME_ENV:-$SCRIPT_DIR/codex-strip-tools-runtime.env}"
+if [ -f "$RUNTIME_ENV" ]; then
+  # shellcheck disable=SC1090
+  . "$RUNTIME_ENV"
+fi
+DEFAULT_STORAGE_ROOT="${CODEX_STRIP_TOOLS_STORAGE_ROOT:-$HOME/.config/Code/User/globalStorage/qianxunslimg.codex-vscode-route-manager}"
+CONFIG_FILE="${CODEX_STRIP_TOOLS_CONFIG_FILE:-$DEFAULT_STORAGE_ROOT/config.toml}"
+CREDENTIALS_FILE="${CODEX_STRIP_TOOLS_CREDENTIALS_FILE:-$DEFAULT_STORAGE_ROOT/credentials.env}"
+DEFAULT_PROXY_PID_FILE="${CODEX_STRIP_TOOLS_PROXY_PID_FILE:-$DEFAULT_STORAGE_ROOT/proxy.pid}"
+DEFAULT_PROXY_LOG_FILE="${CODEX_STRIP_TOOLS_PROXY_LOG_FILE:-$DEFAULT_STORAGE_ROOT/proxy.log}"
+DEFAULT_PROXY_UPSTREAM_FILE="${CODEX_STRIP_TOOLS_PROXY_UPSTREAM_FILE:-$DEFAULT_STORAGE_ROOT/proxy.upstream}"
+DEFAULT_PROXY_STATE_FILE="${CODEX_STRIP_TOOLS_PROXY_STATE_FILE:-$DEFAULT_STORAGE_ROOT/proxy.state}"
+
+read_strip_tools_config() {
+  python3 - "$CONFIG_FILE" "$DEFAULT_PROXY_PID_FILE" "$DEFAULT_PROXY_LOG_FILE" "$DEFAULT_PROXY_UPSTREAM_FILE" "$DEFAULT_PROXY_STATE_FILE" <<'PY'
+import ast
+import re
+import shlex
+import sys
+from pathlib import Path
+
+config_path = Path(sys.argv[1])
+default_pid_file = sys.argv[2]
+default_log_file = sys.argv[3]
+default_upstream_file = sys.argv[4]
+default_state_file = sys.argv[5]
+if not config_path.exists():
+    sys.exit(f"Strip-tools config not found: {config_path}")
+
+text = config_path.read_text(encoding="utf-8")
+
+
+def strip_comment(line):
+    quote = None
+    escaped = False
+    for index, char in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if quote == '"' and char == "\\":
+            escaped = True
+            continue
+        if char in {"'", '"'}:
+            if quote == char:
+                quote = None
+            elif quote is None:
+                quote = char
+            continue
+        if char == "#" and quote is None:
+            return line[:index]
+    return line
+
+
+def parse_value(raw):
+    raw = raw.strip()
+    if raw.startswith(("'", '"')):
+        return str(ast.literal_eval(raw))
+    return raw
+
+
+def parse_simple_toml():
+    cfg = {"relays": {}, "proxy": {}}
+    current = None
+    for raw_line in text.splitlines():
+        line = strip_comment(raw_line).strip()
+        if not line:
+            continue
+        relay_section = re.fullmatch(r"\[relays\.([A-Za-z0-9_-]+)\]", line)
+        if relay_section:
+            current = ("relay", relay_section.group(1))
+            cfg["relays"].setdefault(relay_section.group(1), {})
+            continue
+        if line == "[proxy]":
+            current = ("proxy", "")
+            continue
+        if line.startswith("["):
+            current = None
+            continue
+        match = re.fullmatch(r"([A-Za-z0-9_]+)\s*=\s*(.+)", line)
+        if not match:
+            continue
+        key, value = match.group(1), parse_value(match.group(2))
+        if current and current[0] == "relay":
+            cfg["relays"][current[1]][key] = value
+        elif current and current[0] == "proxy":
+            cfg["proxy"][key] = value
+        else:
+            cfg[key] = value
+    return cfg
+
+
+def parse_toml():
+    try:
+        try:
+            import tomllib
+        except ModuleNotFoundError:
+            import tomli as tomllib
+    except ModuleNotFoundError:
+        return parse_simple_toml()
+    return tomllib.loads(text)
+
+
+cfg = parse_toml()
+mode = str(cfg.get("mode") or "account")
+if mode != "relay":
+    sys.exit("Strip-tools config is in account mode")
+
+active = str(cfg.get("active_relay") or "")
+if not re.fullmatch(r"[A-Za-z0-9_-]+", active):
+    sys.exit(f"Invalid active_relay: {active!r}")
+
+relay = (cfg.get("relays") or {}).get(active)
+if not relay:
+    sys.exit(f"Active relay {active!r} not found")
+
+base_url = str(relay.get("base_url") or "").rstrip("/")
+env_key = str(relay.get("env_key") or "")
+if not base_url:
+    sys.exit(f"Relay {active!r} has no base_url")
+if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env_key):
+    sys.exit(f"Relay {active!r} has invalid env_key: {env_key!r}")
+
+proxy = cfg.get("proxy") or {}
+
+
+def strip_tools(value):
+    allowed = ("image_generation",)
+    if value is None:
+        items = ["image_generation"]
+    elif isinstance(value, list):
+        items = [str(item) for item in value]
+    else:
+        items = str(value).split(",")
+    selected = []
+    for item in items:
+        tool = item.strip()
+        if tool in allowed and tool not in selected:
+            selected.append(tool)
+    return ",".join(selected)
+
+
+values = {
+    "ACTIVE_RELAY": active,
+    "RELAY_BASE_URL": base_url,
+    "RELAY_ENV_KEY": env_key,
+    "PROXY_HOST": str(proxy.get("host") or "127.0.0.1"),
+    "PROXY_PORT": str(proxy.get("port") or "18765"),
+    "PROXY_PID_FILE": str(proxy.get("pid_file") or default_pid_file),
+    "PROXY_LOG_FILE": str(proxy.get("log_file") or default_log_file),
+    "PROXY_UPSTREAM_FILE": str(proxy.get("upstream_file") or default_upstream_file),
+    "PROXY_STATE_FILE": str(proxy.get("state_file") or default_state_file),
+    "STRIP_RESPONSE_TOOLS": strip_tools(proxy.get("strip_tools")),
+}
+for key, value in values.items():
+    print(f"{key}={shlex.quote(str(value))}")
+PY
+}
+
+eval "$(read_strip_tools_config)"
+
+if [ -f "$CREDENTIALS_FILE" ]; then
+  # shellcheck disable=SC1090
+  . "$CREDENTIALS_FILE"
+fi
+
+if [ -z "${!RELAY_ENV_KEY:-}" ]; then
+  echo "凭据未配置：$RELAY_ENV_KEY" >&2
+  exit 2
+fi
+
+proxy_is_ready() {
+  python3 - "$PROXY_HOST" "$PROXY_PORT" <<'PY'
+import socket
+import sys
+
+host, port = sys.argv[1], int(sys.argv[2])
+sock = socket.socket()
+sock.settimeout(0.2)
+try:
+    sock.connect((host, port))
+except OSError:
+    sys.exit(1)
+finally:
+    sock.close()
+PY
+}
+
+wait_for_proxy_ready() {
+  for _ in $(seq 1 30); do
+    if proxy_is_ready; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
+proxy_state_value() {
+  printf 'upstream=%s\nstrip_tools=%s\n' "$RELAY_BASE_URL" "$STRIP_RESPONSE_TOOLS"
+}
+
+stop_proxy_from_pid_file() {
+  local pid_file="$1"
+  [ -f "$pid_file" ] || return 0
+
+  local pid
+  pid="$(cat "$pid_file" 2>/dev/null || true)"
+  case "$pid" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+
+  if ! kill -0 "$pid" 2>/dev/null; then
+    rm -f "$pid_file"
+    return 0
+  fi
+
+  local args
+  args="$(ps -p "$pid" -o args= 2>/dev/null || true)"
+  case "$args" in
+    *codex-strip-tools-proxy.py*) ;;
+    *) return 0 ;;
+  esac
+
+  kill "$pid" 2>/dev/null || true
+  for _ in $(seq 1 30); do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+  done
+  rm -f "$pid_file"
+}
+
+stop_known_proxy_processes() {
+  stop_proxy_from_pid_file "$PROXY_PID_FILE"
+}
+
+if proxy_is_ready; then
+  if [ -f "$PROXY_STATE_FILE" ] && [ "$(cat "$PROXY_STATE_FILE" 2>/dev/null || true)" = "$(proxy_state_value)" ]; then
+    echo "代理已在运行：http://${PROXY_HOST}:${PROXY_PORT}/v1"
+    exit 0
+  fi
+  stop_known_proxy_processes
+  if proxy_is_ready; then
+    echo "代理已在运行，但不属于当前插件运行时；请先停止占用 ${PROXY_HOST}:${PROXY_PORT} 的进程。" >&2
+    exit 1
+  fi
+fi
+
+UPSTREAM_BASE_URL="$RELAY_BASE_URL" \
+STRIP_RESPONSE_TOOLS="$STRIP_RESPONSE_TOOLS" \
+  python3 "$SCRIPT_DIR/codex-strip-tools-proxy.py" \
+    --host "$PROXY_HOST" \
+    --port "$PROXY_PORT" \
+    --daemon \
+    --pid-file "$PROXY_PID_FILE" \
+    --log-file "$PROXY_LOG_FILE" >/dev/null
+
+if ! wait_for_proxy_ready; then
+  echo "代理启动失败：http://${PROXY_HOST}:${PROXY_PORT}/v1 未 ready" >&2
+  if [ -f "$PROXY_LOG_FILE" ]; then
+    tail -n 20 "$PROXY_LOG_FILE" >&2 || true
+  fi
+  exit 1
+fi
+
+printf '%s' "$RELAY_BASE_URL" >"$PROXY_UPSTREAM_FILE"
+proxy_state_value >"$PROXY_STATE_FILE"
+echo "代理已启动：http://${PROXY_HOST}:${PROXY_PORT}/v1 upstream=${RELAY_BASE_URL} strip_tools=${STRIP_RESPONSE_TOOLS}"

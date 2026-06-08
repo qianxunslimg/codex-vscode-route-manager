@@ -1,0 +1,362 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RUNTIME_ENV="${CODEX_STRIP_TOOLS_RUNTIME_ENV:-$SCRIPT_DIR/codex-strip-tools-runtime.env}"
+if [ -f "$RUNTIME_ENV" ]; then
+  # shellcheck disable=SC1090
+  . "$RUNTIME_ENV"
+fi
+DEFAULT_STORAGE_ROOT="${CODEX_STRIP_TOOLS_STORAGE_ROOT:-$HOME/.config/Code/User/globalStorage/qianxunslimg.codex-vscode-route-manager}"
+CONFIG_FILE="${CODEX_STRIP_TOOLS_CONFIG_FILE:-$DEFAULT_STORAGE_ROOT/config.toml}"
+CREDENTIALS_FILE="${CODEX_STRIP_TOOLS_CREDENTIALS_FILE:-$DEFAULT_STORAGE_ROOT/credentials.env}"
+PROXY_SCRIPT="${CODEX_STRIP_TOOLS_PROXY_SCRIPT:-$SCRIPT_DIR/codex-strip-tools-proxy.py}"
+DEFAULT_PROXY_PID_FILE="${CODEX_STRIP_TOOLS_PROXY_PID_FILE:-$DEFAULT_STORAGE_ROOT/proxy.pid}"
+DEFAULT_PROXY_LOG_FILE="${CODEX_STRIP_TOOLS_PROXY_LOG_FILE:-$DEFAULT_STORAGE_ROOT/proxy.log}"
+DEFAULT_PROXY_UPSTREAM_FILE="${CODEX_STRIP_TOOLS_PROXY_UPSTREAM_FILE:-$DEFAULT_STORAGE_ROOT/proxy.upstream}"
+DEFAULT_PROXY_STATE_FILE="${CODEX_STRIP_TOOLS_PROXY_STATE_FILE:-$DEFAULT_STORAGE_ROOT/proxy.state}"
+
+find_real_codex() {
+  if [ -n "${CODEX_REAL_BIN:-}" ]; then
+    printf '%s\n' "$CODEX_REAL_BIN"
+    return
+  fi
+
+  local candidate=""
+  local path
+  for path in "$HOME"/.vscode/extensions/openai.chatgpt-*/bin/linux-x86_64/codex; do
+    if [ -x "$path" ]; then
+      candidate="$path"
+    fi
+  done
+
+  if [ -n "$candidate" ]; then
+    printf '%s\n' "$candidate"
+    return
+  fi
+
+  echo "Unable to find real Codex binary. Set CODEX_REAL_BIN if the OpenAI VS Code extension path is custom." >&2
+  exit 2
+}
+
+REAL_CODEX="$(find_real_codex)"
+
+read_strip_tools_config() {
+  python3 - "$CONFIG_FILE" "$DEFAULT_PROXY_PID_FILE" "$DEFAULT_PROXY_LOG_FILE" "$DEFAULT_PROXY_UPSTREAM_FILE" "$DEFAULT_PROXY_STATE_FILE" <<'PY'
+import ast
+import re
+import shlex
+import sys
+from pathlib import Path
+
+config_path = Path(sys.argv[1])
+default_pid_file = sys.argv[2]
+default_log_file = sys.argv[3]
+default_upstream_file = sys.argv[4]
+default_state_file = sys.argv[5]
+
+if not config_path.exists():
+    print("MODE=account")
+    print("ACTIVE_RELAY=")
+    print("RELAY_BASE_URL=")
+    print("RELAY_ENV_KEY=")
+    print("RELAY_WIRE_API=responses")
+    print("PROXY_ENABLED=false")
+    print("PROXY_HOST=127.0.0.1")
+    print("PROXY_PORT=18765")
+    print(f"PROXY_PID_FILE={shlex.quote(default_pid_file)}")
+    print(f"PROXY_LOG_FILE={shlex.quote(default_log_file)}")
+    print(f"PROXY_UPSTREAM_FILE={shlex.quote(default_upstream_file)}")
+    print(f"PROXY_STATE_FILE={shlex.quote(default_state_file)}")
+    print("STRIP_RESPONSE_TOOLS=image_generation")
+    raise SystemExit
+
+text = config_path.read_text(encoding="utf-8")
+
+
+def strip_comment(line):
+    quote = None
+    escaped = False
+    for index, char in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if quote == '"' and char == "\\":
+            escaped = True
+            continue
+        if char in {"'", '"'}:
+            if quote == char:
+                quote = None
+            elif quote is None:
+                quote = char
+            continue
+        if char == "#" and quote is None:
+            return line[:index]
+    return line
+
+
+def parse_value(raw):
+    raw = raw.strip()
+    if raw.startswith(("'", '"')):
+        return str(ast.literal_eval(raw))
+    return raw
+
+
+def parse_simple_toml():
+    cfg = {"relays": {}, "proxy": {}}
+    current = None
+    for raw_line in text.splitlines():
+        line = strip_comment(raw_line).strip()
+        if not line:
+            continue
+        relay_section = re.fullmatch(r"\[relays\.([A-Za-z0-9_-]+)\]", line)
+        if relay_section:
+            current = ("relay", relay_section.group(1))
+            cfg["relays"].setdefault(relay_section.group(1), {})
+            continue
+        if line == "[proxy]":
+            current = ("proxy", "")
+            continue
+        if line.startswith("["):
+            current = None
+            continue
+        match = re.fullmatch(r"([A-Za-z0-9_]+)\s*=\s*(.+)", line)
+        if not match:
+            continue
+        key, value = match.group(1), parse_value(match.group(2))
+        if current and current[0] == "relay":
+            cfg["relays"][current[1]][key] = value
+        elif current and current[0] == "proxy":
+            cfg["proxy"][key] = value
+        else:
+            cfg[key] = value
+    return cfg
+
+
+def parse_toml():
+    try:
+        try:
+            import tomllib
+        except ModuleNotFoundError:
+            import tomli as tomllib
+    except ModuleNotFoundError:
+        return parse_simple_toml()
+    return tomllib.loads(text)
+
+
+cfg = parse_toml()
+mode = str(cfg.get("mode") or "account")
+active = str(cfg.get("active_relay") or "")
+proxy = cfg.get("proxy") or {}
+relays = cfg.get("relays") or {}
+
+if mode not in {"account", "relay"}:
+    sys.exit(f"Unsupported strip-tools mode: {mode!r}")
+
+if mode == "relay":
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", active):
+        sys.exit(f"Invalid active_relay in {config_path}: {active!r}")
+    relay = relays.get(active)
+    if not relay:
+        sys.exit(f"Active relay {active!r} not found in {config_path}")
+    base_url = str(relay.get("base_url") or "").rstrip("/")
+    if not base_url:
+        sys.exit(f"Relay {active!r} has no base_url")
+    env_key = str(relay.get("env_key") or "")
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env_key):
+        sys.exit(f"Relay {active!r} has invalid env_key: {env_key!r}")
+    wire_api = str(relay.get("wire_api") or "responses")
+else:
+    base_url = ""
+    env_key = ""
+    wire_api = "responses"
+
+
+def as_bool(value, default=True):
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() not in {"0", "false", "no", "off"}
+
+
+def strip_tools(value):
+    allowed = ("image_generation",)
+    if value is None:
+        items = ["image_generation"]
+    elif isinstance(value, list):
+        items = [str(item) for item in value]
+    else:
+        items = str(value).split(",")
+    selected = []
+    for item in items:
+        tool = item.strip()
+        if tool in allowed and tool not in selected:
+            selected.append(tool)
+    return ",".join(selected)
+
+
+proxy_enabled = as_bool(proxy.get("enabled"), False)
+strip_response_tools = strip_tools(proxy.get("strip_tools"))
+
+values = {
+    "MODE": mode,
+    "ACTIVE_RELAY": active,
+    "RELAY_BASE_URL": base_url,
+    "RELAY_ENV_KEY": env_key,
+    "RELAY_WIRE_API": wire_api,
+    "PROXY_ENABLED": "true" if proxy_enabled else "false",
+    "PROXY_HOST": str(proxy.get("host") or "127.0.0.1"),
+    "PROXY_PORT": str(proxy.get("port") or "18765"),
+    "PROXY_PID_FILE": str(proxy.get("pid_file") or default_pid_file),
+    "PROXY_LOG_FILE": str(proxy.get("log_file") or default_log_file),
+    "PROXY_UPSTREAM_FILE": str(proxy.get("upstream_file") or default_upstream_file),
+    "PROXY_STATE_FILE": str(proxy.get("state_file") or default_state_file),
+    "STRIP_RESPONSE_TOOLS": strip_response_tools,
+}
+
+for key, value in values.items():
+    print(f"{key}={shlex.quote(str(value))}")
+PY
+}
+
+eval "$(read_strip_tools_config)"
+
+if [ "$MODE" = "account" ]; then
+  exec "$REAL_CODEX" -c 'model_provider="openai"' "$@"
+fi
+
+if [ -f "$CREDENTIALS_FILE" ]; then
+  # shellcheck disable=SC1090
+  . "$CREDENTIALS_FILE"
+fi
+
+PROXY_BASE_URL="http://${PROXY_HOST}:${PROXY_PORT}/v1"
+
+if [ -z "${!RELAY_ENV_KEY:-}" ]; then
+  echo "Credential $RELAY_ENV_KEY is not configured. Add it in $CREDENTIALS_FILE or the Codex Route Manager dashboard." >&2
+  exit 2
+fi
+
+codex_feature_args=()
+case ",$STRIP_RESPONSE_TOOLS," in
+  *,image_generation,*) codex_feature_args+=("-c" "features.image_generation=false") ;;
+esac
+if [ "$PROXY_ENABLED" != "true" ]; then
+  exec "$REAL_CODEX" \
+    -c "model_provider=\"$ACTIVE_RELAY\"" \
+    -c "model_providers.${ACTIVE_RELAY}.base_url=\"$RELAY_BASE_URL\"" \
+    -c "model_providers.${ACTIVE_RELAY}.env_key=\"$RELAY_ENV_KEY\"" \
+    -c "model_providers.${ACTIVE_RELAY}.wire_api=\"$RELAY_WIRE_API\"" \
+    "${codex_feature_args[@]}" \
+    "$@"
+fi
+
+proxy_is_ready() {
+  python3 - "$PROXY_HOST" "$PROXY_PORT" <<'PY'
+import socket
+import sys
+
+host, port = sys.argv[1], int(sys.argv[2])
+sock = socket.socket()
+sock.settimeout(0.2)
+try:
+    sock.connect((host, port))
+except OSError:
+    sys.exit(1)
+finally:
+    sock.close()
+PY
+}
+
+wait_for_proxy_ready() {
+  for _ in $(seq 1 30); do
+    if proxy_is_ready; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
+proxy_matches_upstream() {
+  [ -f "$PROXY_STATE_FILE" ] || return 1
+  [ "$(cat "$PROXY_STATE_FILE" 2>/dev/null || true)" = "$(proxy_state_value)" ]
+}
+
+proxy_state_value() {
+  printf 'upstream=%s\nstrip_tools=%s\n' "$RELAY_BASE_URL" "$STRIP_RESPONSE_TOOLS"
+}
+
+stop_existing_proxy() {
+  stop_proxy_from_pid_file "$PROXY_PID_FILE"
+}
+
+stop_proxy_from_pid_file() {
+  local pid_file="$1"
+  [ -f "$pid_file" ] || return 0
+
+  pid="$(cat "$pid_file" 2>/dev/null || true)"
+  case "$pid" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+
+  if ! kill -0 "$pid" 2>/dev/null; then
+    rm -f "$pid_file"
+    return 0
+  fi
+
+  args="$(ps -p "$pid" -o args= 2>/dev/null || true)"
+  case "$args" in
+    *codex-strip-tools-proxy.py*) ;;
+    *) return 0 ;;
+  esac
+
+  kill "$pid" 2>/dev/null || true
+  for _ in $(seq 1 30); do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      rm -f "$pid_file" "$PROXY_UPSTREAM_FILE" "$PROXY_STATE_FILE"
+      break
+    fi
+    sleep 0.1
+  done
+  rm -f "$pid_file"
+}
+
+if proxy_is_ready && ! proxy_matches_upstream; then
+  stop_existing_proxy
+  if proxy_is_ready; then
+    echo "Proxy is already running with a different upstream; stop it before continuing." >&2
+    exit 1
+  fi
+fi
+
+if ! proxy_is_ready; then
+  UPSTREAM_BASE_URL="$RELAY_BASE_URL" \
+  STRIP_RESPONSE_TOOLS="$STRIP_RESPONSE_TOOLS" \
+    python3 "$PROXY_SCRIPT" \
+      --host "$PROXY_HOST" \
+      --port "$PROXY_PORT" \
+      --daemon \
+      --pid-file "$PROXY_PID_FILE" \
+      --log-file "$PROXY_LOG_FILE" >/dev/null
+
+  if ! wait_for_proxy_ready; then
+    echo "Proxy failed to become ready at ${PROXY_BASE_URL}; not starting Codex." >&2
+    if [ -f "$PROXY_LOG_FILE" ]; then
+      tail -n 20 "$PROXY_LOG_FILE" >&2 || true
+    fi
+    exit 1
+  fi
+
+  printf '%s' "$RELAY_BASE_URL" >"$PROXY_UPSTREAM_FILE"
+  proxy_state_value >"$PROXY_STATE_FILE"
+fi
+
+exec "$REAL_CODEX" \
+  -c "model_provider=\"$ACTIVE_RELAY\"" \
+  -c "model_providers.${ACTIVE_RELAY}.base_url=\"$PROXY_BASE_URL\"" \
+  -c "model_providers.${ACTIVE_RELAY}.env_key=\"$RELAY_ENV_KEY\"" \
+  -c "model_providers.${ACTIVE_RELAY}.wire_api=\"$RELAY_WIRE_API\"" \
+  "${codex_feature_args[@]}" \
+  "$@"

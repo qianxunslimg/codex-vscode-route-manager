@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RUNTIME_ENV="${CODEX_STRIP_TOOLS_RUNTIME_ENV:-$SCRIPT_DIR/codex-strip-tools-runtime.env}"
+if [ -f "$RUNTIME_ENV" ]; then
+  # shellcheck disable=SC1090
+  . "$RUNTIME_ENV"
+fi
+DEFAULT_STORAGE_ROOT="${CODEX_STRIP_TOOLS_STORAGE_ROOT:-$HOME/.config/Code/User/globalStorage/qianxunslimg.codex-vscode-route-manager}"
+CONFIG_FILE="${CODEX_STRIP_TOOLS_CONFIG_FILE:-$DEFAULT_STORAGE_ROOT/config.toml}"
+DEFAULT_PROXY_PID_FILE="${CODEX_STRIP_TOOLS_PROXY_PID_FILE:-$DEFAULT_STORAGE_ROOT/proxy.pid}"
+
+read_proxy_pid_file() {
+  python3 - "$CONFIG_FILE" "$DEFAULT_PROXY_PID_FILE" <<'PY'
+import ast
+import sys
+from pathlib import Path
+
+config_path = Path(sys.argv[1])
+fallback = sys.argv[2]
+
+if not config_path.exists():
+    print(fallback)
+    raise SystemExit
+
+section = ""
+for raw_line in config_path.read_text(encoding="utf-8").splitlines():
+    line = raw_line.split("#", 1)[0].strip()
+    if not line:
+        continue
+    if line == "[proxy]":
+        section = "proxy"
+        continue
+    if line.startswith("["):
+        section = ""
+        continue
+    if section != "proxy" or "=" not in line:
+        continue
+    key, raw_value = [part.strip() for part in line.split("=", 1)]
+    if key != "pid_file":
+        continue
+    if raw_value.startswith(("'", '"')):
+        print(ast.literal_eval(raw_value))
+    else:
+        print(raw_value)
+    raise SystemExit
+
+print(fallback)
+PY
+}
+
+PID_FILE="$(read_proxy_pid_file)"
+
+python3 "$SCRIPT_DIR/codex-strip-tools-proxy.py" \
+  --stop \
+  --pid-file "$PID_FILE"

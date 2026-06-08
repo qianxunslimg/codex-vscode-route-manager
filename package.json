@@ -1,0 +1,112 @@
+{
+  "name": "codex-vscode-route-manager",
+  "displayName": "Codex Route Manager",
+  "description": "VS Code extension for switching Codex between OpenAI account and relay providers, with relay health checks and an optional image_generation filter proxy.",
+  "version": "0.1.0",
+  "publisher": "qianxunslimg",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/qianxunslimg/codex-vscode-route-manager.git"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onCommand:codexRouteManager.openDashboard",
+    "onCommand:codexRouteManager.showStatus",
+    "onCommand:codexRouteManager.quickSwitchMode",
+    "onCommand:codexRouteManager.setAccountMode",
+    "onCommand:codexRouteManager.setRelayMode",
+    "onCommand:codexRouteManager.startProxy",
+    "onCommand:codexRouteManager.stopProxy",
+    "onCommand:codexRouteManager.openLog",
+    "onCommand:codexRouteManager.testAllRelays"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "codexRouteManager.openDashboard",
+        "title": "Codex Route Manager: Open Dashboard"
+      },
+      {
+        "command": "codexRouteManager.showStatus",
+        "title": "Codex Route Manager: Show Status"
+      },
+      {
+        "command": "codexRouteManager.quickSwitchMode",
+        "title": "Codex Route Manager: Switch Mode"
+      },
+      {
+        "command": "codexRouteManager.setAccountMode",
+        "title": "Codex Route Manager: Use OpenAI Account"
+      },
+      {
+        "command": "codexRouteManager.setRelayMode",
+        "title": "Codex Route Manager: Use Relay Mode"
+      },
+      {
+        "command": "codexRouteManager.startProxy",
+        "title": "Codex Route Manager: Enable Proxy"
+      },
+      {
+        "command": "codexRouteManager.stopProxy",
+        "title": "Codex Route Manager: Disable Proxy"
+      },
+      {
+        "command": "codexRouteManager.openLog",
+        "title": "Codex Route Manager: Open Proxy Log"
+      },
+      {
+        "command": "codexRouteManager.testAllRelays",
+        "title": "Codex Route Manager: Test All Relays"
+      }
+    ],
+    "configuration": {
+      "title": "Codex Route Manager",
+      "properties": {
+        "codexRouteManager.codexConfigFile": {
+          "type": "string",
+          "default": "~/.codex/config.toml",
+          "description": "Codex config.toml path passed to the bundled wrapper. The extension does not write this file."
+        },
+        "codexRouteManager.language": {
+          "type": "string",
+          "enum": [
+            "zh-CN",
+            "en"
+          ],
+          "default": "zh-CN",
+          "description": "Dashboard and notification language. 默认中文，可切换为 English。"
+        },
+        "codexRouteManager.proxyHost": {
+          "type": "string",
+          "default": "127.0.0.1",
+          "description": "Initial local proxy host written when creating the plugin-owned config."
+        },
+        "codexRouteManager.proxyPort": {
+          "type": "number",
+          "default": 18765,
+          "description": "Initial local proxy port written when creating the plugin-owned config."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "check": "tsc -p ./ --noEmit",
+    "package": "npm run compile && vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^3.4.2",
+    "typescript": "^5.8.3"
+  }
+}
