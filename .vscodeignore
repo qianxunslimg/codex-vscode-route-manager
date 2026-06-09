@@ -6,5 +6,6 @@ tsconfig.json
 *.vsix
 *.log
 resources/scripts/codex-strip-tools-runtime.env
+scripts/test-*.js
 **/__pycache__/**
 **/*.pyc

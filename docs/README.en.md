@@ -2,31 +2,36 @@
 
 [简体中文](../README.md)
 
-Codex Route Manager is a VS Code extension for switching Codex between an OpenAI account and relay providers, with relay health checks and an optional `image_generation` filter proxy.
+Codex Route Manager is a VS Code extension for Linux users who want to switch Codex between the OpenAI account mode and custom relay providers. It also provides relay health checks and an optional `image_generation` filter proxy.
+
+## Supported Environment
+
+- Linux
+- VS Code 1.90+
+- OpenAI Codex VS Code extension installed
+- `python3` and `bash` available locally
 
 ## Features
 
-- Shows the active Codex route in the status bar and dashboard.
-- Switches between an OpenAI account route and relay providers.
-- Adds, edits, deletes, tests, and activates relay providers from the dashboard.
-- Stores relay config and API keys in VS Code extension storage, not in `~/.codex/config.toml`.
-- Uses bundled wrapper/proxy scripts from the extension directory instead of installing scripts into the user's Codex home.
-- Optionally enables a local tool-filter proxy for relay providers that do not support `image_generation`.
-- Keeps proxy disabled by default and remembers the user's previous proxy state.
-- Supports one-off and scheduled relay health checks via `GET /models`.
-- Records structured proxy request summaries without logging API keys or full prompt text.
+- Shows the configured Codex mode in the dashboard and status bar.
+- Switches between the OpenAI account and relay providers.
+- Adds, edits, deletes, tests, and activates relay providers.
+- Stores relay API keys in VS Code extension storage.
+- Syncs the active mode into `~/.codex/config.toml`.
+- Optionally starts a local filter proxy for relay providers that do not support `image_generation`.
+- Cleans up legacy `chatgpt.cliExecutable` wrapper settings from older versions.
 
-## Storage
+## Install
 
-The extension writes mutable state under VS Code global storage:
+From this repository:
 
-```text
-<VS Code user data>/globalStorage/qianxunslimg.codex-vscode-route-manager/
+```sh
+npm install
+npm run package
+code --install-extension ./codex-vscode-route-manager-0.1.1.vsix --force
 ```
 
-The extension does not import from or write to Codex's own `~/.codex` provider configuration.
-
-Local development copies of relay config, including API keys or exported legacy relay settings, can be kept under `.local/relay-config/`. That directory is ignored by Git and by the VSIX package.
+Reload VS Code after installing.
 
 ## Usage
 
@@ -34,26 +39,61 @@ Open the command palette and run:
 
 ```text
 Codex Route Manager: Open Dashboard
-Codex Route Manager: Switch Mode
-Codex Route Manager: Show Status
-Codex Route Manager: Enable Proxy
-Codex Route Manager: Disable Proxy
-Codex Route Manager: Open Proxy Log
-Codex Route Manager: Test All Relays
 ```
 
-After switching the OpenAI account/relay route, reload VS Code so the Codex app-server restarts with the new route.
+From the dashboard you can:
+
+- Select `OpenAI Account` or `Relay Mode`
+- Add a relay name, Base URL, and API key
+- Click `Use` to activate a relay
+- Click `Test` or `Test All` to check relay connectivity
+- Enable the advanced proxy only when a relay needs `image_generation` filtering
+
+After switching mode or relay, reload VS Code so the Codex app-server reads the updated `~/.codex/config.toml`.
+
+## Config Files
+
+Extension-owned config and credentials are stored under VS Code global storage:
+
+```text
+<VS Code user data>/globalStorage/qianxunslimg.codex-vscode-route-manager/
+```
+
+The Codex runtime config is written to:
+
+```text
+~/.codex/config.toml
+```
+
+The extension only manages:
+
+- Top-level `model_provider`
+- `[model_providers.codex-route-manager-<relay id>]`
+
+It does not auto-import, rename, or delete bare providers you maintain yourself.
+
+## How It Works
+
+The extension is a UI and configuration layer. Normal relay mode points Codex directly at the relay Base URL. The local Python proxy starts only when tool filtering is enabled, and then the active provider points at the local proxy.
+
+To avoid VS Code environment inheritance issues, the active relay API key is written into the extension-managed provider section as `experimental_bearer_token`. Inactive relays do not keep plaintext bearer tokens in Codex config.
+
+If an older version wrote a `chatgpt.cliExecutable` wrapper setting, run:
+
+```text
+Codex Route Manager: Repair Codex CLI Setting
+```
+
+Or from this repository:
+
+```sh
+npm run cleanup:cli-executable
+```
 
 ## Development
 
 ```sh
-npm install
 npm run check
+npm run test:cleanup
 npm run package
-```
-
-Install the generated VSIX with:
-
-```sh
-code --install-extension ./codex-vscode-route-manager-0.1.0.vsix --force
 ```

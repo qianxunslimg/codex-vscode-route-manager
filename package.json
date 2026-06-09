@@ -2,7 +2,7 @@
   "name": "codex-vscode-route-manager",
   "displayName": "Codex Route Manager",
   "description": "VS Code extension for switching Codex between OpenAI account and relay providers, with relay health checks and an optional image_generation filter proxy.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "qianxunslimg",
   "license": "UNLICENSED",
   "repository": {
@@ -15,6 +15,10 @@
   "categories": [
     "Other"
   ],
+  "extensionKind": [
+    "workspace",
+    "ui"
+  ],
   "activationEvents": [
     "onStartupFinished",
     "onCommand:codexRouteManager.openDashboard",
@@ -25,6 +29,9 @@
     "onCommand:codexRouteManager.startProxy",
     "onCommand:codexRouteManager.stopProxy",
     "onCommand:codexRouteManager.openLog",
+    "onCommand:codexRouteManager.openDiagnosticsLog",
+    "onCommand:codexRouteManager.cleanupCliExecutable",
+    "onCommand:codexRouteManager.syncCodexConfig",
     "onCommand:codexRouteManager.testAllRelays"
   ],
   "main": "./out/extension.js",
@@ -63,6 +70,18 @@
         "title": "Codex Route Manager: Open Proxy Log"
       },
       {
+        "command": "codexRouteManager.openDiagnosticsLog",
+        "title": "Codex Route Manager: Open Diagnostics Log"
+      },
+      {
+        "command": "codexRouteManager.cleanupCliExecutable",
+        "title": "Codex Route Manager: Repair Codex CLI Setting"
+      },
+      {
+        "command": "codexRouteManager.syncCodexConfig",
+        "title": "Codex Route Manager: Sync Codex Config"
+      },
+      {
         "command": "codexRouteManager.testAllRelays",
         "title": "Codex Route Manager: Test All Relays"
       }
@@ -73,7 +92,7 @@
         "codexRouteManager.codexConfigFile": {
           "type": "string",
           "default": "~/.codex/config.toml",
-          "description": "Codex config.toml path passed to the bundled wrapper. The extension does not write this file."
+          "description": "Codex config.toml path where the extension syncs model_provider only when a mode is explicitly enabled and manages codex-route-manager-* provider sections."
         },
         "codexRouteManager.language": {
           "type": "string",
@@ -98,9 +117,13 @@
     }
   },
   "scripts": {
+    "vscode:uninstall": "node ./scripts/cleanup-cli-executable.js",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "check": "tsc -p ./ --noEmit",
+    "cleanup:cli-executable": "node ./scripts/cleanup-cli-executable.js",
+    "cleanup:cli-executable:dry-run": "node ./scripts/cleanup-cli-executable.js --dry-run",
+    "test:cleanup": "node ./scripts/test-cleanup-cli-executable.js",
     "package": "npm run compile && vsce package --no-dependencies"
   },
   "devDependencies": {
